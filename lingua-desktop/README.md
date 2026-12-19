@@ -10,3 +10,6 @@ Three independent Qt desktop tabs: document translation, live speech translation
 
 ## Build
 The workflow on branch lingua-ai-desktop builds native Windows x64 and macOS ARM/Intel packages; artifacts on Actions. Unsigned Windows zip / ad-hoc signed Mac DMG are validation packages, not notarized production installers. Physical microphone, OS paste, actual OCR and provider translation require user acceptance testing. Existing Cicada main and whisper.cpp default branch unchanged.
+
+## Release validation
+The second build fixes platform-independent Python imports, checks the OCR engine and language packs before extraction, detects common Tesseract installation paths, and tests real image/PDF OCR, a known speech recording with native Whisper.cpp and packaged UI startup. These tests do not substitute for physical microphone, accessibility, live provider or signing tests. Tesseract and language data remain separately installed. Windows ZIP is portable, not an MSI installer. Mac DMGs are ad-hoc signed, not Developer ID notarized. Check applicable dependencies' licenses (including PyMuPDF) before commercial distribution.

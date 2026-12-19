@@ -39,24 +39,38 @@ jobs:
           else
             cp whisper-build/bin/whisper-cli lingua-desktop/whisper/
           fi
+      - name: Install OCR runtime for real fixture tests
+        run: |
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            choco install tesseract --yes --no-progress
+          else
+            brew install tesseract
+          fi
       - name: Install and test
         run: |
           python -m pip install -r lingua-desktop/requirements.txt
           cd lingua-desktop
-          export PYTHONPATH="../linux:$PYTHONPATH"
           python -m unittest discover -s tests -v
           python -m compileall -q .
+      - name: Test real Whisper transcription
+        run: |
+          cd lingua-desktop
+          curl --fail --location --retry 3 https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.en.bin -o test-model.bin
+          python -c "import os, pathlib, unittest; os.environ['LINGUA_TEST_MODEL']=str(pathlib.Path('test-model.bin').resolve()); os.environ['LINGUA_TEST_AUDIO']=str(pathlib.Path('../whisper-src/samples/jfk.wav').resolve()); r=unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.discover('tests',pattern='test_engine.py')); raise SystemExit(not r.wasSuccessful())"
+          rm -f test-model.bin
       - name: Package native app
         run: |
           cd lingua-desktop
           if [[ "$RUNNER_OS" == "Windows" ]]; then
             python -m PyInstaller --noconfirm --clean --windowed --onedir --name LinguaAI --paths ../linux --collect-all cicada --collect-all sounddevice --add-binary "whisper/whisper-cli.exe:whisper" --add-data "../LICENSE:licenses/cicada" app.py
+            QT_QPA_PLATFORM=offscreen ./dist/LinguaAI/LinguaAI.exe --self-test
             mkdir -p packages
             powershell -NoProfile -Command 'Compress-Archive -Path dist/LinguaAI -DestinationPath packages/LinguaAI-Windows-x64.zip'
           else
             python -m PyInstaller --noconfirm --clean --windowed --onedir --name LinguaAI --osx-bundle-identifier com.linguaai.desktop --paths ../linux --collect-all cicada --collect-all sounddevice --add-binary "whisper/whisper-cli:whisper" --add-data "../LICENSE:licenses/cicada" app.py
             /usr/libexec/PlistBuddy -c "Add :NSMicrophoneUsageDescription string Lingua AI records audio when you start dictation or live translation." dist/LinguaAI.app/Contents/Info.plist
             codesign --force --deep --sign - dist/LinguaAI.app
+            QT_QPA_PLATFORM=offscreen dist/LinguaAI.app/Contents/MacOS/LinguaAI --self-test
             mkdir -p packages
             hdiutil create -volname LinguaAI -srcfolder dist/LinguaAI.app -ov -format UDZO packages/LinguaAI-macOS.dmg
           fi

@@ -4,7 +4,7 @@ import numpy as np
 import sounddevice as sd
 from PySide6.QtCore import QObject, Signal, QTimer, Qt
 from PySide6.QtWidgets import (QApplication,QMainWindow,QWidget,QTabWidget,QVBoxLayout,QHBoxLayout,QLabel,QPushButton,QComboBox,QLineEdit,QPlainTextEdit,QFileDialog,QMessageBox,QCheckBox,QProgressBar,QFormLayout,QTableWidget,QTableWidgetItem)
-from engine import client,translate,extract,export_docx,numbers,recognize
+from engine import client,translate,extract,export_docx,numbers,recognize,tesseract_path,whisper_binary
 LANGS={"Auto-detect":"auto","English":"en","Hindi":"hi","Telugu":"te","Tamil":"ta","Chinese":"zh","Japanese":"ja","Korean":"ko","French":"fr","German":"de","Spanish":"es","Portuguese":"pt","Arabic":"ar","Russian":"ru","Italian":"it","Vietnamese":"vi","Thai":"th","Indonesian":"id","Dutch":"nl","Polish":"pl","Bengali":"bn","Marathi":"mr","Urdu":"ur"}
 MODELS={"Ling":"Ling-3.1-flash","OpenAI":"gpt-4o-mini","OpenRouter":"openai/gpt-4o-mini","ZenMux":"inclusionai/ling-3.0-flash","Local / custom":"qwen2.5:7b"}
 class Events(QObject):
@@ -121,7 +121,9 @@ class App(QMainWindow):
     def make_settings(self):
         v=self.pane("Settings");f=QFormLayout();self.provider=self.combo(list(MODELS),"OpenAI");self.model=QLineEdit(MODELS["OpenAI"]);self.provider.currentTextChanged.connect(lambda x:self.model.setText(MODELS[x]))
         self.key=QLineEdit();self.key.setEchoMode(QLineEdit.Password);self.base=QLineEdit("http://127.0.0.1:11434/v1")
-        self.gloss=QPlainTextEdit();self.gloss.setMaximumHeight(110);self.whisper=QLineEdit();self.tesseract=QLineEdit()
+        self.gloss=QPlainTextEdit();self.gloss.setMaximumHeight(110);self.whisper=QLineEdit();self.tesseract=QLineEdit(tesseract_path())
+        saved_model=Path.home()/".lingua-ai"/"models"/"ggml-base.bin"
+        if saved_model.is_file():self.whisper.setText(str(saved_model))
         f.addRow("Translation provider",self.provider);f.addRow("Model",self.model);f.addRow("API key (memory only)",self.key);f.addRow("Custom endpoint",self.base);f.addRow("Terminology glossary",self.gloss);f.addRow("Whisper GGML model",self.whisper);f.addRow("Tesseract executable (optional path)",self.tesseract);v.addLayout(f)
         self.row(v,self.button("Choose Whisper model",self.select_model),self.button("Download multilingual base model",self.download_model),self.button("Test AI provider",self.test_ai))
         self.row(v,self.button("Enable global dictation shortcut",self.enable_hotkey),self.button("Disable shortcut",self.disable_hotkey),self.button("Check OCR dependency",self.check_ocr))
@@ -129,7 +131,7 @@ class App(QMainWindow):
         self.tesseract.editingFinished.connect(self.set_tess)
     def set_tess(self):
         import pytesseract
-        pytesseract.pytesseract.tesseract_cmd=self.tesseract.text().strip() or "tesseract"
+        pytesseract.pytesseract.tesseract_cmd=self.tesseract.text().strip() or tesseract_path()
     def check_ocr(self):
         try:
             self.set_tess();import pytesseract
@@ -168,15 +170,17 @@ class App(QMainWindow):
         except Exception:
             rate=int(sd.query_devices(dev,"input")["default_samplerate"]);s=sd.InputStream(samplerate=rate,channels=1,dtype="float32",device=dev,callback=callback);s.start();return s,rate
     def mic_test(self,k):
-        if self.stream or self.record_mode:return self.show_status(k,"Stop active recording first.")
+        if self.stream or self.record_mode or getattr(self,"mic_testing",False):return self.show_status(k,"Stop active recording or microphone test first.")
+        self.mic_testing=True
         device=getattr(self,k+"dev").currentData()
         def task():
-            data=sd.rec(32000,samplerate=16000,channels=1,device=device,dtype="float32");sd.wait()
+            rate=int(sd.query_devices(device,"input")["default_samplerate"])
+            data=sd.rec(rate*2,samplerate=rate,channels=1,device=device,dtype="float32");sd.wait()
             peak=float(np.sqrt(np.mean(data**2)))
             return (k,peak)
         self.show_status(k,"Speak for two seconds.");self.run("mictest",task)
     def start(self,k,hot=False):
-        if self.record_mode:return self.show_status(k,"Another recording is active.")
+        if self.record_mode or getattr(self,"mic_testing",False):return self.show_status(k,"Another audio operation is active.")
         m=self.whisper.text().strip()
         if not Path(m).is_file():return self.show_status(k,"Choose or download a Whisper model in Settings.")
         src=getattr(self,k+"src").currentText();dst=getattr(self,k+"dst").currentText()
@@ -313,6 +317,7 @@ class App(QMainWindow):
             if err:self.show_status("voice",str(result))
             else:self.voiceout.setPlainText(result)
         elif k=="mictest":
+            self.mic_testing=False
             if err:self.show_status("settings","Microphone test failed: "+str(result))
             else:mode,peak=result;self.show_status(mode,"Audio captured." if peak>.002 else "No audible signal. Check OS microphone permission, mute and device.")
     def closeEvent(self,event):
@@ -322,4 +327,11 @@ class App(QMainWindow):
         self.disable_hotkey();event.accept()
 
 if __name__=="__main__":
-    app=QApplication(sys.argv);w=App();w.show();sys.exit(app.exec())
+    app=QApplication(sys.argv);w=App()
+    if "--self-test" in sys.argv:
+        assert w.tabs.count()==4, "Missing workspace"
+        for title in ("Document Translation","Live AI Translation","Voice Dictation","Settings"):
+            assert any(w.tabs.tabText(i)==title for i in range(w.tabs.count())), title
+        assert Path(whisper_binary()).is_file(), "Native Whisper executable missing"
+        w.close();sys.exit(0)
+    w.show();sys.exit(app.exec())

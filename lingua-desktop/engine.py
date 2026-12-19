@@ -2,14 +2,31 @@ import os, sys, re, json, tempfile, subprocess, shutil, wave, zipfile
 from pathlib import Path
 import numpy as np
 from docx import Document
-import fitz
+import pymupdf as fitz
 from PIL import Image
 import pytesseract
 from openpyxl import load_workbook
+if not getattr(sys, 'frozen', False):
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'linux'))
 from cicada.core.ling import LingClient, TRANSLATE
 from cicada.core.providers import AIConfig, LING, OPENROUTER, ZENMUX, CUSTOM
 
 ROOT=Path(getattr(sys,"_MEIPASS",Path(__file__).resolve().parent))
+
+def tesseract_path():
+    found=shutil.which("tesseract")
+    if found:return found
+    paths=[Path("/opt/homebrew/bin/tesseract"),Path("/usr/local/bin/tesseract")]
+    if sys.platform=="win32":
+        paths=[Path(os.environ.get("ProgramFiles",r"C:\Program Files"))/"Tesseract-OCR"/"tesseract.exe",Path(os.environ.get("LOCALAPPDATA",""))/"Tesseract-OCR"/"tesseract.exe"]
+    return next((str(p) for p in paths if p.is_file()),"tesseract")
+
+def verify_ocr(lang):
+    installed=set(pytesseract.get_languages())
+    missing=set(lang.split("+"))-installed
+    if missing:raise RuntimeError("Missing OCR language packs: "+", ".join(sorted(missing)))
+
+pytesseract.pytesseract.tesseract_cmd=tesseract_path()
 class MemoryKey:
     def __init__(self,value): self.value=value
     def read(self): return self.value or None
@@ -17,6 +34,8 @@ class MemoryKey:
 def client(provider,key,model,base=""):
     p={"Ling":LING,"OpenRouter":OPENROUTER,"ZenMux":ZENMUX,"OpenAI":CUSTOM,"Local / custom":CUSTOM}[provider]
     url=p.base or ("https://api.openai.com/v1/" if provider=="OpenAI" else base.strip().rstrip("/")+"/")
+    if not model.strip():raise ValueError("Enter the AI model ID.")
+    if not key.strip() and not (provider=="Local / custom" and url.startswith(("http://localhost:","http://127.0.0.1:"))):raise ValueError("Configure the provider API key in Settings.")
     if not url.startswith(("https://","http://localhost:","http://127.0.0.1:")): raise ValueError("Use HTTPS or a local loopback endpoint.")
     c=AIConfig(p,url,model,"")
     return LingClient(MemoryKey(key),config=lambda:c)
@@ -59,6 +78,9 @@ def ocr(image,lang):
 
 def extract(path,lang,progress):
     p=Path(path); ext=p.suffix.lower(); blocks=[]; warnings=[]; coverage=[]
+    if ext!=".txt":
+        try:verify_ocr(lang)
+        except Exception as e:raise RuntimeError("OCR dependency not ready: "+str(e)) from e
     def add(text,label,kind="paragraph",table=None):
         if text.strip() or kind=="cell": blocks.append({"text":text,"label":label,"kind":kind,"table":table,"out":None})
     def scan(img,label):
